@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+VENV="${NOCTURNE_VENV:-$HOME/.local/share/nocturne/venv}"
+export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
+export NOCTURNE_APP_DIR="$HERE"
+if [ -x "$VENV/bin/python" ]; then
+  exec "$VENV/bin/python" -m desktop.app "$@"
+else
+  exec python3 -m desktop.app "$@"
+fi

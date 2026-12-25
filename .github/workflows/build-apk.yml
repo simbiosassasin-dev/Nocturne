@@ -1,0 +1,77 @@
+name: Build Nocturne APK
+
+# При каждом пуше в репозиторий облачно собирается свежий Nocturne.apk,
+# прикрепляется к релизу latest-apk и выкладывается как артефакт сборки.
+# Локально Android SDK / Flutter не нужны.
+
+on:
+  push:
+    paths:
+      - "core/**"
+      - "phone/**"
+      - ".github/workflows/build-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nocturne-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Java 17 (Gradle)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Flet + flet-audio
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r phone/requirements.txt
+
+      - name: Include shared core/ into the mobile app bundle
+        run: |
+          rm -rf phone/core
+          cp -r core phone/core
+
+      - name: Build APK with flet build apk
+        run: flet build apk phone --output dist
+
+      - name: Prepare Nocturne.apk
+        run: |
+          APK="$(find dist -type f -name '*.apk' | head -n 1)"
+          test -n "$APK" || { echo "APK not found"; exit 1; }
+          cp "$APK" dist/Nocturne.apk
+          ls -lh dist/Nocturne.apk
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nocturne-apk
+          path: dist/Nocturne.apk
+          retention-days: 90
+
+      - name: Attach APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: Nocturne APK (последняя сборка)
+          body: |
+            Автоматическая сборка из коммита `${{ github.sha }}`.
+            Скачай `Nocturne.apk` и установи на любой Android-телефон.
+            История, статистика и плейлисты синхронизируются с ПК по Wi-Fi.
+          files: dist/Nocturne.apk
+          make_latest: true

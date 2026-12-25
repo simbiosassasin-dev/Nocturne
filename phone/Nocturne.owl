@@ -1,0 +1,2089 @@
+app "Nocturne" {
+  meta { owl: 29; description: "Nocturne — общий музыкальный интерфейс для ПК и телефона: поиск, плеер, история, плейлисты и синхронизация по Wi-Fi"; version: "3.0"; license: "MIT"; category: "media" }
+  title: "Nocturne"
+  edge: true
+  icon: """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+    <defs>
+      <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#3a1b24"/>
+        <stop offset="100%" stop-color="#120d10"/>
+      </linearGradient>
+    </defs>
+    <rect width="256" height="256" rx="56" fill="url(#g)"/>
+    <rect x="18" y="18" width="220" height="220" rx="44" fill="none" stroke="#D4B06A" stroke-width="4" opacity="0.55"/>
+    <path d="M128 44 L140 78 L176 78 L147 100 L158 136 L128 114 L98 136 L109 100 L80 78 L116 78 Z" fill="none" stroke="#D4B06A" stroke-width="4"/>
+    <path d="M128 58 L136 84 L162 84 L141 100 L149 126 L128 110 L107 126 L115 100 L94 84 L120 84 Z" fill="#A63A4A" opacity="0.9"/>
+    <path d="M88 150c0-18 18-28 40-28s40 10 40 28v18c0 10-8 18-18 18H106c-10 0-18-8-18-18z" fill="#1f1418" stroke="#D4B06A" stroke-width="3"/>
+    <path d="M102 168h52" stroke="#D4B06A" stroke-width="4" stroke-linecap="round"/>
+    <path d="M116 150v26M140 150v26" stroke="#D4B06A" stroke-width="3" stroke-linecap="round"/>
+    <path d="M78 206h100" stroke="#D4B06A" stroke-width="4" stroke-linecap="round" opacity="0.7"/>
+    <circle cx="128" cy="164" r="4" fill="#D4B06A"/>
+  </svg>"""
+
+  // Статус плеера и результаты поиска пишет helper-скрипт.
+  source st = cmd("cat /tmp/omusic-status.json 2>/dev/null || echo '{\"state\":\"stopped\",\"title\":\"\",\"artist\":\"\",\"url\":\"\",\"id\":\"\",\"thumb\":\"\",\"dur\":0,\"pos\":0,\"queueIndex\":-1,\"queueLen\":0}'") every 2s json
+  source results = cmd("cat /tmp/omusic-results.json 2>/dev/null || echo '[]'") every 2s json
+  source qres = cmd("cat /tmp/omusic-query.txt 2>/dev/null || echo ''") every 2s
+  source history = cmd("cat /tmp/omusic-history.json 2>/dev/null || echo '[]'") every 3s json
+  source playlists = cmd("cat /tmp/omusic-playlists.json 2>/dev/null || cat /root/.local/share/nocturne/playlists.json 2>/dev/null || cat /root/.local/share/omusic/playlists.json 2>/dev/null || echo '[]'") every 3s json
+  source analysis = cmd("cat /tmp/omusic-analysis.json 2>/dev/null || echo '{\"total\":0,\"uniqueArtists\":0,\"totalSeconds\":0,\"today\":0,\"week\":0,\"cached\":0,\"topArtists\":[],\"topSources\":[]}'") every 5s json
+  source sources = cmd("cat /tmp/omusic-sources.json 2>/dev/null || cat /root/.local/share/nocturne/sources.json 2>/dev/null || cat /root/.local/share/omusic/sources.json 2>/dev/null || echo '[]'") every 3s json
+  source srcmsg = cmd("cat /tmp/omusic-source-msg.txt 2>/dev/null || echo ''") every 2s
+  source syncState = cmd("/root/.local/bin/nocturne sync_poll >/dev/null 2>&1; cat /tmp/omusic-sync.json 2>/dev/null || echo '{}'") every 4s json
+
+  let playing = (st.state ?? "stopped") == "playing"
+  let paused = (st.state ?? "stopped") == "paused"
+  let stopped = !playing && !paused
+  let pos = num(st.pos, 0)
+  let dur = num(st.dur, 0)
+  let progress = dur > 0 ? clamp(pos / dur * 100, 0, 100) : 0
+
+  state query = "" persist
+  state lastQuery = "" persist
+  state tab = "search" persist   // search | player | prefs | profile | history | sync
+
+  // Синхронизация с ПК по Wi-Fi
+  state syncUrl = "" persist
+  state syncCode = "" persist
+
+  // Предпочтения
+  state favGenres = "фонк, дарквейв, рок, поп, джаз, хип-хоп, металл, электроника, рэп, инди" persist
+  state favArtists = "The Weeknd, Miyagi, Скриптонит" persist
+  state selectedGenres = "" persist
+  state selectedArtist = "" persist
+  state clip = ""
+  state selectedPlaylist = "" persist
+  state newPlaylistName = ""
+  state profileSection = "profile" persist  // profile | playlists | analysis | music
+  state queueLimit = 50 persist
+  state sourceUrl = ""
+  state sourceLabel = ""
+  state previewId = ""
+
+  // Профиль
+  state profileName = "Мой профиль" persist
+  state profileBio = "Слушаю музыку в Nocturne" persist
+  state profileRune = "☥" persist
+  state themeId = "gothic" persist
+
+  let genreList = (favGenres ?? "").split(",").map(x => trim(x)).filter(x => x != "")
+  let artistList = (favArtists ?? "").split(",").map(x => trim(x)).filter(x => x != "")
+  let selectedGenreList = (selectedGenres ?? "").split(",").map(x => trim(x)).filter(x => x != "")
+  let qClean = trim(query ?? "")
+  let quickQuery = trim((selectedArtist ?? "") + " " + join(selectedGenreList, " "))
+  let effectiveQuery = qClean != "" ? qClean : quickQuery
+  let canSearch = trim(effectiveQuery ?? "") != ""
+  let queueLen = num(st.queueLen, 0)
+  let queueIndex = num(st.queueIndex, -1)
+  let hasQueue = queueLen > 0
+  let shownQuery = trim(lastQuery ?? "") != "" ? lastQuery : trim(qres ?? "")
+  let activePlaylist = len((playlists ?? []).filter(p => (p.id ?? "") == selectedPlaylist)) > 0 ? (playlists ?? []).find(p => (p.id ?? "") == selectedPlaylist) : ((len(playlists ?? []) > 0 ? (playlists ?? [])[0] : null))
+  let activePlaylistId = activePlaylist == null ? "" : (activePlaylist.id ?? "")
+  let activePlaylistName = activePlaylist == null ? "" : (activePlaylist.name ?? "Плейлист")
+  let activePlaylistItems = activePlaylist == null ? [] : (activePlaylist.items ?? [])
+  // В «Моей музыке» только треки, добавленные вручную в обычные плейлисты:
+  // история (просто прослушанное) и авто-подборки исключены.
+  let allPlaylistItems = flatten((playlists ?? []).filter(p => (p.id ?? "") != "smart_mix" && (p.id ?? "") != "smart_suggest").map(p => p.items ?? []), 1)
+  let myLibraryRaw = allPlaylistItems.filter(t => (t.url ?? "") != "")
+  let myLibrary = values(groupBy(myLibraryRaw, t => (t.id ?? "") != "" ? (t.id ?? "") : ((t.title ?? "") + "|" + (t.artist ?? "")))).map(g => g[0])
+  let sourceName = contains(st.url ?? "", "dzcdn.net") ? "Deezer превью" : (contains(st.url ?? "", "soundhelix.com") ? "Демо трек" : ((st.url ?? "") == "" ? "—" : "Прямая ссылка/браузер"))
+  let nowDomain = (st.url ?? "") == "" ? "—" : ((st.url ?? "").split("/").length > 2 ? (st.url ?? "").split("/")[2] : (st.url ?? ""))
+  let hasTrack = !stopped || (st.url ?? "") != ""
+  let listenHours = num(analysis.totalSeconds, 0) / 3600
+  let topArtistNames = (analysis.topArtists ?? []).map(a => a.name ?? "").filter(a => a != "")
+  let suggestQueries = flatten([topArtistNames, genreList], 1)
+  let canRecommend = num(analysis.total, 0) > 0
+  let shownQueue = take(results ?? [], queueLimit)
+  let queueHasMore = len(results ?? []) > queueLimit
+  let sourcesList = sources ?? []
+  let sourcesFull = len(sourcesList) >= 15
+  let previewSrc = sourcesList.find(x => (x.id ?? "") == previewId)
+  let favGenresB64 = replace(replace(toBase64(favGenres ?? ""), "+", "-"), "/", "_")
+
+  // Темы (пресеты оформления)
+  let themeName = themeId == "cathedral" ? "Собор" : (themeId == "velvet" ? "Бархат" : (themeId == "emerald" ? "Изумруд" : "Готика"))
+  let ink = themeId == "cathedral" ? #0D1118 : (themeId == "velvet" ? #140D18 : (themeId == "emerald" ? #0D1411 : #120D10))
+  let panel = themeId == "cathedral" ? #151B24 : (themeId == "velvet" ? #1E1526 : (themeId == "emerald" ? #15201A : #1D1418))
+  let panel2 = themeId == "cathedral" ? #1C2532 : (themeId == "velvet" ? #2A1C35 : (themeId == "emerald" ? #1D2B23 : #27181D))
+  let gold = themeId == "cathedral" ? #C9D6E5 : (themeId == "velvet" ? #D7B8FF : (themeId == "emerald" ? #BFD8A0 : #D4B06A))
+  let blood = themeId == "cathedral" ? #3E5C7A : (themeId == "velvet" ? #7A3E8E : (themeId == "emerald" ? #3F7A5A : #A63A4A))
+  let bone = themeId == "cathedral" ? #E8EEF5 : (themeId == "velvet" ? #F1EAF8 : (themeId == "emerald" ? #EAF2E6 : #EADFD8))
+  let ash = themeId == "cathedral" ? #9AA8B8 : (themeId == "velvet" ? #B4A3C2 : (themeId == "emerald" ? #9FB3A5 : #A79A9D))
+  let glow = themeId == "cathedral" ? #24344A : (themeId == "velvet" ? #432456 : (themeId == "emerald" ? #234235 : #5A2430))
+  let danger = #E07A7A
+
+  component SectionTitle(t) {
+    Row {
+      align: center
+      gap: 8
+      Text { text: "✦"; style: small; color: gold }
+      Text { text: upper(t); style: small; color: gold; maxLines: 1 }
+      Box { weight: 1; height: 1; background: alpha(gold, 0.25) }
+    }
+  }
+
+  component NavBtn(id, label, mark) {
+    let active = tab == id
+    Box {
+      weight: 1
+      height: 44
+      radius: 10
+      align: center
+      border: 1
+      borderColor: active ? alpha(gold, 0.55) : alpha(ash, 0.18)
+      background: active ? alpha(blood, 0.22) : alpha(panel, 0.7)
+      onTap: { haptic("light"); tab = id }
+      Row {
+        gap: 6
+        align: center
+        justify: center
+        Text { text: mark; style: small; color: active ? gold : ash; maxLines: 1 }
+        Text { text: label; style: small; color: active ? bone : ash; maxLines: 1 }
+      }
+    }
+  }
+
+  component ProfileSubBtn(id, label, mark) {
+    let active = profileSection == id
+    Box {
+      weight: 1
+      height: 40
+      radius: 10
+      align: center
+      border: 1
+      borderColor: active ? alpha(gold, 0.55) : alpha(ash, 0.18)
+      background: active ? alpha(blood, 0.22) : alpha(panel, 0.7)
+      onTap: { haptic("light"); profileSection = id }
+      Row {
+        gap: 6
+        align: center
+        justify: center
+        Text { text: mark; style: small; color: active ? gold : ash; maxLines: 1 }
+        Text { text: label; style: small; color: active ? bone : ash; maxLines: 1 }
+      }
+    }
+  }
+
+  component ThemeCard(id, name, mark, desc) {
+    let active = themeId == id
+    let cInk = id == "cathedral" ? #0D1118 : (id == "velvet" ? #140D18 : (id == "emerald" ? #0D1411 : #120D10))
+    let cPanel = id == "cathedral" ? #151B24 : (id == "velvet" ? #1E1526 : (id == "emerald" ? #15201A : #1D1418))
+    let cGold = id == "cathedral" ? #C9D6E5 : (id == "velvet" ? #D7B8FF : (id == "emerald" ? #BFD8A0 : #D4B06A))
+    let cBlood = id == "cathedral" ? #3E5C7A : (id == "velvet" ? #7A3E8E : (id == "emerald" ? #3F7A5A : #A63A4A))
+    let cBone = id == "cathedral" ? #E8EEF5 : (id == "velvet" ? #F1EAF8 : (id == "emerald" ? #EAF2E6 : #EADFD8))
+    Box {
+      fill: width
+      radius: 14
+      padding: [10, 10]
+      border: 1
+      borderColor: active ? alpha(gold, 0.65) : alpha(ash, 0.14)
+      background: active ? alpha(blood, 0.18) : alpha(panel2, 0.55)
+      onTap: { haptic("light"); themeId = id }
+      Row {
+        gap: 10
+        align: center
+        Box {
+          width: 54
+          height: 54
+          radius: 12
+          align: center
+          border: 1
+          borderColor: alpha(cGold, 0.5)
+          background: linear(0, 0, 1, 1, [cBlood, cPanel, cInk])
+          Text { text: mark; fontSize: 22; color: cGold; align: center; fill: width }
+        }
+        Column {
+          weight: 1
+          gap: 3
+          Row {
+            gap: 8
+            align: center
+            Text { text: name; style: body; color: active ? gold : bone; maxLines: 1 }
+            if active {
+              Box {
+                height: 20
+                radius: 10
+                padding: [2, 8]
+                align: center
+                background: alpha(gold, 0.14)
+                border: 1
+                borderColor: alpha(gold, 0.25)
+                Text { text: "выбрано"; style: label; color: gold; maxLines: 1 }
+              }
+            }
+          }
+          Text { text: desc; style: small; color: ash; maxLines: 2 }
+          Row {
+            gap: 6
+            Box { width: 18; height: 10; radius: 4; background: cInk; border: 1; borderColor: alpha(cGold, 0.2) }
+            Box { width: 18; height: 10; radius: 4; background: cBlood; border: 1; borderColor: alpha(cGold, 0.2) }
+            Box { width: 18; height: 10; radius: 4; background: cGold; border: 1; borderColor: alpha(cGold, 0.2) }
+            Box { width: 18; height: 10; radius: 4; background: cBone; border: 1; borderColor: alpha(cGold, 0.2) }
+          }
+        }
+      }
+    }
+  }
+
+  component RunePick(r) {
+    let active = profileRune == r
+    Box {
+      width: 42
+      height: 42
+      radius: 10
+      align: center
+      border: 1
+      borderColor: active ? alpha(gold, 0.6) : alpha(ash, 0.18)
+      background: active ? alpha(blood, 0.28) : alpha(panel2, 0.7)
+      onTap: { haptic("light"); profileRune = r }
+      Text { text: r; fontSize: 20; color: active ? gold : bone; align: center; fill: width }
+    }
+  }
+
+  component TrackRow(t, i) {
+    let active = (st.id ?? "") != "" && (st.id ?? "") == (t.id ?? "") && !stopped
+    Box {
+      fill: width
+      radius: 12
+      padding: [10, 10]
+      border: 1
+      borderColor: active ? alpha(gold, 0.55) : alpha(ash, 0.12)
+      background: active ? alpha(blood, 0.20) : alpha(panel, 0.72)
+      onTap: {
+        haptic("light")
+        let q = {items: results ?? [], index: i}
+        let b64 = replace(replace(toBase64(toJson(q)), "+", "-"), "/", "_")
+        run("/root/.local/bin/nocturne playqueue " + b64 + " >/tmp/omusic-out.txt 2>&1")
+        tab = "player"
+      }
+      Row {
+        gap: 10
+        align: center
+        Box {
+          width: 42
+          height: 42
+          radius: 8
+          align: center
+          border: 1
+          borderColor: alpha(gold, active ? 0.45 : 0.18)
+          background: alpha(active ? blood : gold, active ? 0.28 : 0.08)
+          Text { text: active && playing ? "♫" : "${i + 1}"; style: small; color: active ? gold : ash; align: center; fill: width; maxLines: 1 }
+        }
+        Column {
+          weight: 1
+          gap: 2
+          Text { text: t.title ?? "Без названия"; style: body; color: active ? gold : bone; maxLines: 1 }
+          Text { text: (t.artist ?? "Неизвестный исполнитель") + ((t.dur ?? 0) > 0 ? "  ·  " + "${floor((t.dur ?? 0) / 60)}:${pad((t.dur ?? 0) % 60, 2, "0")}" : ""); style: small; color: ash; maxLines: 1 }
+        }
+        Column {
+          gap: 6
+          align: center
+          Text { text: active ? (playing ? "Играет" : "Пауза") : "Играть"; style: small; color: active ? gold : alpha(ash, 0.9); maxLines: 1 }
+          Box {
+            width: 28
+            height: 28
+            radius: 8
+            align: center
+            border: 1
+            borderColor: alpha(gold, 0.2)
+            background: alpha(panel2, 0.6)
+            onTap: {
+              haptic("light")
+              if activePlaylistId != "" {
+                let payload = {playlist: activePlaylistId, item: t}
+                let b64 = replace(replace(toBase64(toJson(payload)), "+", "-"), "/", "_")
+                run("/root/.local/bin/nocturne pl_add " + b64 + " >/tmp/omusic-out.txt 2>&1")
+              } else {
+                tab = "profile"; profileSection = "playlists"
+              }
+            }
+            Text { text: "+"; style: small; color: gold; align: center; fill: width; maxLines: 1 }
+          }
+        }
+      }
+    }
+  }
+
+  Box {
+    fill: true
+    background: ink
+    Column {
+      scroll: true
+      fill: true
+      gap: 10
+      padding: [12, 0]
+
+      // Заголовок
+      Box {
+        fill: width
+        radius: 16
+        padding: [14, 14]
+        border: 1
+        borderColor: alpha(gold, 0.28)
+        background: linear(0, 0, 1, 1, [glow, panel, ink])
+        Column {
+          gap: 4
+          Row {
+            align: center
+            gap: 8
+            Text { text: profileRune; fontSize: 22; color: gold }
+            Column {
+              weight: 1
+              gap: 0
+              Text { text: "NOCTURNE"; style: title; color: bone; maxLines: 1 }
+              Text { text: "${profileName} • тема: ${themeName}"; style: small; color: ash; maxLines: 1 }
+            }
+            Box {
+              height: 28
+              radius: 14
+              padding: [4, 10]
+              align: center
+              border: 1
+              borderColor: alpha(gold, 0.3)
+              background: alpha(gold, 0.08)
+              onTap: { haptic("light"); tab = "sync" }
+              Text { text: stopped ? "тишина" : (playing ? "играет" : "пауза"); style: label; color: gold; maxLines: 1 }
+            }
+          }
+        }
+      }
+
+      // Навигация
+      Row {
+        gap: 6
+        NavBtn { id: "search"; label: "Поиск"; mark: "⌕" }
+        NavBtn { id: "player"; label: "Плеер"; mark: "♱" }
+        NavBtn { id: "history"; label: "История"; mark: "☾" }
+        NavBtn { id: "prefs"; label: "Вкусы"; mark: "⚙" }
+        NavBtn { id: "profile"; label: "Профиль"; mark: "☥" }
+        NavBtn { id: "sync"; label: "Синхр."; mark: "⇄" }
+      }
+
+      if tab == "sync" {
+        Box {
+          fill: width
+          radius: 14
+          padding: [14, 14]
+          border: 1
+          borderColor: alpha(gold, 0.25)
+          background: alpha(panel, 0.88)
+          Column {
+            gap: 10
+            SectionTitle { t: "Синхронизация с ПК" }
+            Text { text: "Подключи телефон к той же Wi-Fi сети, что и ПК. На ПК открой вкладку «Синхронизация» и введи 6-значный код здесь."; style: small; color: ash; maxLines: 4 }
+            Box { fill: width; height: 1; background: alpha(gold, 0.14) }
+            Text { text: "Адрес ПК (например http://192.168.0.15:8750)"; style: small; color: bone; maxLines: 1 }
+            Input { text: syncUrl; placeholder: "http://192.168.0.15:8750"; onChange: syncUrl = value }
+            Text { text: "Код сопряжения (6 цифр с ПК)"; style: small; color: bone; maxLines: 1 }
+            Input { text: syncCode; placeholder: "123456"; onChange: syncCode = value }
+            Row {
+              gap: 8
+              Box {
+                weight: 1
+                height: 42
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.45)
+                background: alpha(blood, 0.35)
+                onTap: {
+                  haptic("light")
+                  let payload = {url: trim(syncUrl ?? ""), code: trim(syncCode ?? ""), device_name: "Телефон Nocturne"}
+                  let b64 = replace(replace(toBase64(toJson(payload)), "+", "-"), "/", "_")
+                  run("/root/.local/bin/nocturne sync_pair " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                }
+                Text { text: "Сопрячь"; style: body; color: bone; align: center; fill: width; maxLines: 1 }
+              }
+              Box {
+                weight: 1
+                height: 42
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(ash, 0.25)
+                background: alpha(panel2, 0.7)
+                onTap: { haptic("light"); run("/root/.local/bin/nocturne sync_discover >/tmp/omusic-out.txt 2>&1") }
+                Text { text: "Найти ПК"; style: body; color: bone; align: center; fill: width; maxLines: 1 }
+              }
+            }
+            Box {
+              fill: width
+              height: 42
+              radius: 10
+              align: center
+              border: 1
+              borderColor: alpha(gold, 0.35)
+              background: alpha(panel2, 0.6)
+              onTap: { haptic("light"); run("/root/.local/bin/nocturne sync_now >/tmp/omusic-out.txt 2>&1") }
+              Text { text: "⟳ Синхронизировать сейчас"; style: body; color: gold; align: center; fill: width; maxLines: 1 }
+            }
+            Box { fill: width; height: 1; background: alpha(gold, 0.14) }
+            Text { text: (syncState.message ?? "") != "" ? (syncState.message ?? "") : "Ожидание…"; style: small; color: gold; maxLines: 3 }
+            Text { text: (syncState.client_enabled ?? false) ? ("Подключено к " + (syncState.server_url ?? "")) : "Не подключено"; style: small; color: ash; maxLines: 2 }
+            Text { text: "История, плейлисты, источники и статистика автоматически объединяются каждые 4 секунды, пока открыто приложение. Очередь остаётся на устройстве."; style: small; color: ash; maxLines: 4 }
+          }
+        }
+        Spacer { height: screenInset }
+      } else if tab == "prefs" {
+        Box {
+          fill: width
+          radius: 14
+          padding: [14, 14]
+          border: 1
+          borderColor: alpha(gold, 0.18)
+          background: alpha(panel, 0.88)
+          Column {
+            gap: 10
+            SectionTitle { t: "Предпочтения" }
+            Text { text: "Укажи любимые жанры и исполнителей. Они появятся как быстрые кнопки на вкладке Поиск."; style: small; color: ash; maxLines: 3 }
+            Text { text: "Любимые жанры (через запятую)"; style: small; color: bone; maxLines: 1 }
+            Input { text: favGenres; placeholder: "фонк, рок, джаз..."; onChange: favGenres = value }
+            Text { text: "Любимые исполнители (через запятую)"; style: small; color: bone; maxLines: 1 }
+            Input { text: favArtists; placeholder: "Исполнитель 1, Исполнитель 2..."; onChange: favArtists = value }
+            Box { fill: width; height: 1; background: alpha(gold, 0.14) }
+            Text { text: "Как пользоваться"; style: small; color: gold; maxLines: 1 }
+            Text { text: "1) Открой «Поиск». 2) Нажми на жанр/исполнителя или введи запрос. 3) Нажми «Найти». 4) Тапни по треку — он начнёт играть."; style: small; color: ash; maxLines: 4 }
+            Text { text: "Можно вставить прямую ссылку на аудио/видео в поиск."; style: small; color: ash; maxLines: 2 }
+          }
+        }
+        Spacer { height: screenInset }
+      } else if tab == "search" {
+        Box {
+          fill: width
+          radius: 14
+          padding: [12, 12]
+          border: 1
+          borderColor: alpha(gold, 0.18)
+          background: alpha(panel, 0.88)
+          Column {
+            gap: 10
+            SectionTitle { t: "Поиск музыки" }
+            Row {
+              gap: 8
+              align: center
+              Input {
+                text: query
+                placeholder: "Трек, исполнитель или ссылка..."
+                onChange: query = value
+                onSubmit: {
+                  let q = trim(value) != "" ? trim(value) : quickQuery
+                  if q != "" {
+                    lastQuery = q
+                    query = q
+                    let b64 = replace(replace(toBase64(q), "+", "-"), "/", "_")
+                    if contains(q, "http://") || contains(q, "https://") {
+                      run("/root/.local/bin/nocturne importplay " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                      tab = "player"
+                    } else {
+                      run("/root/.local/bin/nocturne search --out /tmp/omusic-results.json --b64 " + b64)
+                    }
+                  }
+                }
+                weight: 1
+              }
+              Box {
+                width: 92
+                height: 44
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.45)
+                background: canSearch ? alpha(blood, 0.55) : alpha(ash, 0.08)
+                onTap: {
+                  let q = qClean != "" ? qClean : quickQuery
+                  if q != "" {
+                    haptic("light")
+                    lastQuery = q
+                    query = q
+                    let b64 = replace(replace(toBase64(q), "+", "-"), "/", "_")
+                    if contains(q, "http://") || contains(q, "https://") {
+                      run("/root/.local/bin/nocturne importplay " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                      tab = "player"
+                    } else {
+                      run("/root/.local/bin/nocturne search --out /tmp/omusic-results.json --b64 " + b64)
+                    }
+                  }
+                }
+                Text { text: "Найти"; style: small; color: canSearch ? bone : ash; align: center; fill: width; maxLines: 1 }
+              }
+            }
+
+            Row {
+              gap: 8
+              Box {
+                weight: 1
+                height: 36
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.2)
+                background: alpha(panel2, 0.7)
+                onTap: {
+                  haptic("light")
+                  clip = paste()
+                  let v = trim(clip ?? "")
+                  clip = ""
+                  if v != "" {
+                    query = v
+                    lastQuery = v
+                    let b64 = replace(replace(toBase64(v), "+", "-"), "/", "_")
+                    if contains(v, "http://") || contains(v, "https://") {
+                      run("/root/.local/bin/nocturne importplay " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                      tab = "player"
+                    } else {
+                      run("/root/.local/bin/nocturne search --out /tmp/omusic-results.json --b64 " + b64)
+                    }
+                  }
+                }
+                Text { text: "Вставить ссылку"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+              }
+              Box {
+                width: 92
+                height: 36
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(ash, 0.2)
+                background: transparent
+                onTap: { haptic("light"); query = ""; selectedArtist = ""; selectedGenres = "" }
+                Text { text: "Сброс"; style: small; color: ash; align: center; fill: width; maxLines: 1 }
+              }
+            }
+
+            Row {
+              gap: 8
+              Box {
+                weight: 1
+                height: 34
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(ash, 0.16)
+                background: alpha(panel2, 0.45)
+                onTap: { haptic("light"); url("https://m.youtube.com/") }
+                Text { text: "Открыть YouTube"; style: small; color: ash; align: center; fill: width; maxLines: 1 }
+              }
+              Box {
+                weight: 1
+                height: 34
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(ash, 0.16)
+                background: alpha(panel2, 0.45)
+                onTap: { haptic("light"); url("https://music.youtube.com/") }
+                Text { text: "Открыть YT Music"; style: small; color: ash; align: center; fill: width; maxLines: 1 }
+              }
+            }
+            Text { text: "Можно слушать из обычного браузера: скопируй ссылку на песню или на страницу со списком песен (например muzofond.fm/collections/...) и нажми «Вставить ссылку»."; style: small; color: ash; maxLines: 3 }
+
+            if selectedArtist != "" || len(selectedGenreList) > 0 {
+              Row {
+                gap: 8
+                align: center
+                Text { text: "Выбрано:"; style: small; color: ash; maxLines: 1 }
+                if selectedArtist != "" { Text { text: selectedArtist; style: small; color: gold; maxLines: 1 } }
+                if len(selectedGenreList) > 0 { Text { text: join(selectedGenreList, ", "); style: small; color: gold; maxLines: 1 } }
+                Spacer { weight: 1 }
+                Text { text: "сбросить"; style: small; color: ash; onTap: { selectedArtist = ""; selectedGenres = "" } }
+              }
+            }
+
+            SectionTitle { t: "Жанры (можно выбрать несколько)" }
+            Flow {
+              fill: width
+              gap: 8
+              for g in genreList {
+                let active = selectedGenreList.any(x => lower(x) == lower(g))
+                Box {
+                  height: 34
+                  padding: [8, 10]
+                  radius: 17
+                  align: center
+                  border: 1
+                  borderColor: active ? alpha(gold, 0.55) : alpha(ash, 0.20)
+                  background: active ? alpha(blood, 0.28) : alpha(panel2, 0.8)
+                  onTap: {
+                    haptic("light")
+                    if active {
+                      selectedGenres = join(selectedGenreList.filter(x => lower(x) != lower(g)), ", ")
+                    } else {
+                      selectedGenres = join(flatten([selectedGenreList, [g]], 1), ", ")
+                    }
+                    let q = trim((selectedArtist ?? "") + " " + join((active ? selectedGenreList.filter(x => lower(x) != lower(g)) : flatten([selectedGenreList, [g]], 1)), " "))
+                    if q != "" {
+                      lastQuery = q
+                      query = q
+                      run("/root/.local/bin/nocturne search --out /tmp/omusic-results.json --b64 " + replace(replace(toBase64(q), "+", "-"), "/", "_"))
+                    }
+                  }
+                  Text { text: g; style: small; color: active ? gold : bone; maxLines: 1 }
+                }
+              }
+            }
+
+            SectionTitle { t: "Исполнители" }
+            Flow {
+              fill: width
+              gap: 8
+              for a in artistList {
+                let active = selectedArtist == a
+                Box {
+                  height: 34
+                  padding: [8, 10]
+                  radius: 17
+                  align: center
+                  border: 1
+                  borderColor: active ? alpha(gold, 0.55) : alpha(ash, 0.20)
+                  background: active ? alpha(blood, 0.28) : alpha(panel2, 0.8)
+                  onTap: {
+                    haptic("light")
+                    selectedArtist = active ? "" : a
+                    let q = trim((active ? "" : a) + " " + join(selectedGenreList, " "))
+                    if q != "" {
+                      lastQuery = q
+                      query = q
+                      run("/root/.local/bin/nocturne search --out /tmp/omusic-results.json --b64 " + replace(replace(toBase64(q), "+", "-"), "/", "_"))
+                    }
+                  }
+                  Text { text: a; style: small; color: active ? gold : bone; maxLines: 1 }
+                }
+              }
+            }
+          }
+        }
+
+        Row {
+          align: center
+          gap: 8
+          SectionTitle { t: shownQuery != "" ? "Результаты: ${shownQuery}" : "Результаты" }
+          Spacer { weight: 1 }
+          if len(results ?? []) > 0 {
+            Text { text: "очистить"; style: small; color: ash; onTap: run("echo '[]' > /tmp/omusic-results.json; echo '' > /tmp/omusic-query.txt") }
+          }
+        }
+
+        if len(results ?? []) == 0 {
+          Box {
+            fill: width
+            padding: [20, 14]
+            radius: 14
+            border: 1
+            borderColor: alpha(gold, 0.12)
+            background: alpha(panel, 0.7)
+            Column {
+              gap: 8
+              align: center
+              Text { text: "☾"; fontSize: 28; color: gold; align: center; fill: width }
+              Text { text: "Пока ничего не найдено"; style: body; color: bone; align: center; fill: width }
+              Text { text: "Нажми на жанр/исполнителя выше или введи запрос и нажми «Найти». Потом тапни по треку, чтобы включить."; style: small; color: ash; align: center; fill: width; maxLines: 4 }
+              Box {
+                width: 220
+                height: 40
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.35)
+                background: alpha(blood, 0.2)
+                onTap: {
+                  haptic("light")
+                  lastQuery = "Тестовые треки"
+                  run("cp /tmp/omusic-demo-results.json /tmp/omusic-results.json; echo 'Тестовые треки' > /tmp/omusic-query.txt")
+                }
+                Text { text: "Загрузить тестовые треки"; style: small; color: gold; align: center; fill: width; maxLines: 1 }
+              }
+            }
+          }
+        }
+
+        for t, i in (results ?? []) {
+          TrackRow { t: t; i: i }
+        }
+
+        // Рекомендации на первой странице
+        Box {
+          fill: width
+          radius: 14
+          padding: [14, 14]
+          border: 1
+          borderColor: alpha(gold, 0.2)
+          background: alpha(panel, 0.82)
+          Column {
+            gap: 10
+            SectionTitle { t: "Для вас" }
+            Text { text: "Похоже на то, что слушаете"; style: small; color: bone; maxLines: 1 }
+            if !canRecommend {
+              Text { text: "Включи пару треков — здесь появятся подсказки по твоим артистам и жанрам."; style: small; color: ash; maxLines: 2 }
+            } else {
+              Flow {
+                fill: width
+                gap: 8
+                for q in suggestQueries {
+                  Box {
+                    height: 34
+                    padding: [8, 10]
+                    radius: 17
+                    align: center
+                    border: 1
+                    borderColor: alpha(gold, 0.28)
+                    background: alpha(panel2, 0.8)
+                    onTap: {
+                      haptic("light")
+                      query = q
+                      lastQuery = q
+                      run("/root/.local/bin/nocturne search --out /tmp/omusic-results.json --b64 " + replace(replace(toBase64(q), "+", "-"), "/", "_"))
+                    }
+                    Text { text: q; style: small; color: bone; maxLines: 1 }
+                  }
+                }
+              }
+            }
+            Row {
+              gap: 8
+              Box {
+                weight: 1
+                height: 42
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.35)
+                background: alpha(blood, 0.4)
+                onTap: {
+                  haptic("light")
+                  run("/root/.local/bin/nocturne smartmix >/tmp/omusic-out.txt 2>&1")
+                  selectedPlaylist = "smart_mix"
+                  tab = "profile"
+                  profileSection = "playlists"
+                }
+                Text { text: "Микс по артистам"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+              }
+              Box {
+                weight: 1
+                height: 42
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.35)
+                background: alpha(blood, 0.4)
+                onTap: {
+                  haptic("light")
+                  run("/root/.local/bin/nocturne smartsuggest " + favGenresB64 + " >/tmp/omusic-out.txt 2>&1")
+                  selectedPlaylist = "smart_suggest"
+                  tab = "profile"
+                  profileSection = "playlists"
+                }
+                Text { text: "Вам может понравиться"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+              }
+            }
+            Text { text: "Подборки учитывают историю и не включают треки, которые ты уже слушал."; style: small; color: ash; maxLines: 2 }
+          }
+        }
+
+        Spacer { height: screenInset }
+      } else if tab == "history" {
+        Box {
+          fill: width
+          radius: 14
+          padding: [14, 14]
+          border: 1
+          borderColor: alpha(gold, 0.18)
+          background: alpha(panel, 0.85)
+          Column {
+            gap: 8
+            Row {
+              align: center
+              gap: 8
+              SectionTitle { t: "История прослушивания" }
+              Spacer { weight: 1 }
+              if len(history ?? []) > 0 {
+                Text { text: "очистить"; style: small; color: ash; onTap: run("/root/.local/bin/nocturne clearhistory >/tmp/omusic-out.txt 2>&1") }
+              }
+            }
+            Text { text: "Здесь треки, которые ты слушал. Если трек уже сохранён локально — он помечен как «офлайн» и запустится без интернета."; style: small; color: ash; maxLines: 4 }
+          }
+        }
+
+        if len(history ?? []) == 0 {
+          Box {
+            fill: width
+            padding: [20, 14]
+            radius: 14
+            border: 1
+            borderColor: alpha(gold, 0.12)
+            background: alpha(panel, 0.7)
+            Column {
+              gap: 6
+              align: center
+              Text { text: "☾"; fontSize: 28; color: gold; align: center; fill: width }
+              Text { text: "История пока пустая"; style: body; color: bone; align: center; fill: width }
+              Text { text: "Включи любой трек во вкладке «Поиск» или «Плеер», и он появится здесь."; style: small; color: ash; align: center; fill: width; maxLines: 3 }
+            }
+          }
+        }
+
+        for t, i in (history ?? []) {
+          let active = (st.id ?? "") != "" && ((st.id ?? "") == (t.id ?? "") || (st.url ?? "") == (t.url ?? "")) && !stopped
+          Box {
+            fill: width
+            radius: 12
+            padding: [10, 10]
+            border: 1
+            borderColor: active ? alpha(gold, 0.55) : alpha(ash, 0.12)
+            background: active ? alpha(blood, 0.20) : alpha(panel, 0.72)
+            onTap: {
+              haptic("light")
+              let q = {items: history ?? [], index: i}
+              let b64 = replace(replace(toBase64(toJson(q)), "+", "-"), "/", "_")
+              run("/root/.local/bin/nocturne playqueue " + b64 + " >/tmp/omusic-out.txt 2>&1")
+              tab = "player"
+            }
+            Row {
+              gap: 10
+              align: center
+              Box {
+                width: 42
+                height: 42
+                radius: 8
+                align: center
+                border: 1
+                borderColor: alpha(gold, active ? 0.45 : 0.18)
+                background: alpha(active ? blood : gold, active ? 0.28 : 0.08)
+                Text { text: active && playing ? "♫" : "↺"; style: small; color: active ? gold : ash; align: center; fill: width; maxLines: 1 }
+              }
+              Column {
+                weight: 1
+                gap: 2
+                Text { text: t.title ?? "Без названия"; style: body; color: active ? gold : bone; maxLines: 1 }
+                Text { text: (t.artist ?? "Неизвестный исполнитель") + ((t.dur ?? 0) > 0 ? "  ·  " + "${floor((t.dur ?? 0) / 60)}:${pad((t.dur ?? 0) % 60, 2, "0")}" : ""); style: small; color: ash; maxLines: 1 }
+                Row {
+                  gap: 8
+                  Text { text: t.cached == true ? "офлайн" : "онлайн"; style: label; color: t.cached == true ? gold : ash; maxLines: 1 }
+                  if (t.source ?? "") != "" { Text { text: t.source; style: label; color: alpha(ash, 0.8); maxLines: 1 } }
+                }
+              }
+              Column {
+                gap: 6
+                align: center
+                Text { text: active ? (playing ? "Играет" : "Пауза") : "Слушать"; style: small; color: active ? gold : alpha(ash, 0.9); maxLines: 1 }
+                Box {
+                  width: 28
+                  height: 28
+                  radius: 8
+                  align: center
+                  border: 1
+                  borderColor: alpha(gold, 0.2)
+                  background: alpha(panel2, 0.6)
+                  onTap: {
+                    haptic("light")
+                    if activePlaylistId != "" {
+                      let payload = {playlist: activePlaylistId, item: t}
+                      let b64 = replace(replace(toBase64(toJson(payload)), "+", "-"), "/", "_")
+                      run("/root/.local/bin/nocturne pl_add " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                    } else {
+                      tab = "profile"; profileSection = "playlists"
+                    }
+                  }
+                  Text { text: "+"; style: small; color: gold; align: center; fill: width; maxLines: 1 }
+                }
+              }
+            }
+          }
+        }
+
+        Spacer { height: screenInset }
+      } else if tab == "profile" {
+        Row {
+          gap: 8
+          ProfileSubBtn { id: "profile"; label: "Профиль"; mark: "☥" }
+          ProfileSubBtn { id: "playlists"; label: "Плейлисты"; mark: "≡" }
+          ProfileSubBtn { id: "analysis"; label: "Анализ"; mark: "◈" }
+          ProfileSubBtn { id: "music"; label: "Моя музыка"; mark: "♫" }
+        }
+
+        if profileSection == "profile" {
+        Box {
+          fill: width
+          radius: 16
+          padding: [16, 16]
+          border: 1
+          borderColor: alpha(gold, 0.22)
+          background: linear(0, 0, 1, 1, [glow, panel, ink])
+          Column {
+            gap: 12
+            SectionTitle { t: "Профиль" }
+            Row {
+              gap: 12
+              align: center
+              Box {
+                width: 68
+                height: 68
+                radius: 22
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.35)
+                background: radial(0.35, 0.3, 0.9, [glow, panel2, ink])
+                Text { text: profileRune; fontSize: 32; color: gold; align: center; fill: width }
+              }
+              Column {
+                weight: 1
+                gap: 4
+                Text { text: profileName == "" ? "Мой профиль" : profileName; style: title; color: bone; maxLines: 1 }
+                Text { text: profileBio == "" ? "Добавь описание профиля" : profileBio; style: small; color: ash; maxLines: 2 }
+                Text { text: "Тема: ${themeName} • Nocturne"; style: small; color: alpha(gold, 0.9); maxLines: 1 }
+              }
+            }
+
+            Row {
+              gap: 8
+              Box {
+                weight: 1
+                radius: 12
+                padding: [10, 10]
+                border: 1
+                borderColor: alpha(ash, 0.14)
+                background: alpha(panel2, 0.65)
+                Column {
+                  gap: 2
+                  Text { text: "Жанры"; style: label; color: ash; maxLines: 1 }
+                  Text { text: "${len(genreList)}"; style: title; color: gold; maxLines: 1 }
+                }
+              }
+              Box {
+                weight: 1
+                radius: 12
+                padding: [10, 10]
+                border: 1
+                borderColor: alpha(ash, 0.14)
+                background: alpha(panel2, 0.65)
+                Column {
+                  gap: 2
+                  Text { text: "Исполнители"; style: label; color: ash; maxLines: 1 }
+                  Text { text: "${len(artistList)}"; style: title; color: gold; maxLines: 1 }
+                }
+              }
+              Box {
+                weight: 1
+                radius: 12
+                padding: [10, 10]
+                border: 1
+                borderColor: alpha(ash, 0.14)
+                background: alpha(panel2, 0.65)
+                Column {
+                  gap: 2
+                  Text { text: "В очереди"; style: label; color: ash; maxLines: 1 }
+                  Text { text: "${len(results ?? [])}"; style: title; color: gold; maxLines: 1 }
+                }
+              }
+            }
+          }
+        }
+
+        Box {
+          fill: width
+          radius: 14
+          padding: [14, 14]
+          border: 1
+          borderColor: alpha(gold, 0.14)
+          background: alpha(panel, 0.82)
+          Column {
+            gap: 10
+            SectionTitle { t: "Оформление профиля" }
+            Text { text: "Имя"; style: small; color: bone; maxLines: 1 }
+            Input { text: profileName; placeholder: "Как тебя назвать?"; onChange: profileName = value }
+            Text { text: "Описание"; style: small; color: bone; maxLines: 1 }
+            Input { text: profileBio; placeholder: "Коротко о твоём вкусе..."; onChange: profileBio = value }
+            Text { text: "Символ профиля"; style: small; color: bone; maxLines: 1 }
+            Flow {
+              fill: width
+              gap: 8
+              RunePick { r: "☥" }
+              RunePick { r: "♱" }
+              RunePick { r: "☾" }
+              RunePick { r: "✦" }
+              RunePick { r: "⚔" }
+              RunePick { r: "🜏" }
+              RunePick { r: "✠" }
+              RunePick { r: "☠" }
+            }
+          }
+        }
+
+        Box {
+          fill: width
+          radius: 14
+          padding: [14, 14]
+          border: 1
+          borderColor: alpha(gold, 0.14)
+          background: alpha(panel, 0.82)
+          Column {
+            gap: 10
+            SectionTitle { t: "Пресеты стиля" }
+            Text { text: "Выбери пресет — стиль меняется во всём приложении."; style: small; color: ash; maxLines: 2 }
+            ThemeCard { id: "gothic"; name: "Готика"; mark: "♱"; desc: "Тёмный бордовый, золото, классический Nocturne." }
+            ThemeCard { id: "cathedral"; name: "Собор"; mark: "✠"; desc: "Холодный камень, сталь и лунный свет." }
+            ThemeCard { id: "velvet"; name: "Бархат"; mark: "☾"; desc: "Фиолетовый неон, мистический клубный вайб." }
+            ThemeCard { id: "emerald"; name: "Изумруд"; mark: "⚔"; desc: "Тёмно-зелёный, алхимия и спокойная глубина." }
+          }
+        }
+
+        Box {
+          fill: width
+          radius: 14
+          padding: [14, 14]
+          border: 1
+          borderColor: alpha(gold, 0.14)
+          background: alpha(panel, 0.8)
+          Column {
+            gap: 8
+            SectionTitle { t: "Сейчас" }
+            Text { text: stopped ? "Ничего не играет" : (st.title ?? "Трек"); style: body; color: bone; maxLines: 2 }
+            Text { text: stopped ? "Выбери трек во вкладке Поиск" : (st.artist ?? "Неизвестный исполнитель"); style: small; color: ash; maxLines: 2 }
+            Text { text: "Источник: ${sourceName}"; style: small; color: ash; maxLines: 1 }
+            Text { text: "Адрес: ${nowDomain}"; style: small; color: ash; maxLines: 1 }
+            Text { text: "Ссылка: ${(st.url ?? "") == "" ? "—" : (st.url ?? "")}"; style: small; color: ash; maxLines: 3 }
+            Row {
+              gap: 8
+              Box {
+                weight: 1
+                height: 36
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.2)
+                background: alpha(gold, 0.06)
+                onTap: { haptic("light"); tab = "prefs" }
+                Text { text: "Открыть вкусы"; style: small; color: gold; align: center; fill: width; maxLines: 1 }
+              }
+              Box {
+                weight: 1
+                height: 36
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(ash, 0.18)
+                background: alpha(panel2, 0.5)
+                onTap: {
+                  haptic("light")
+                  if (st.url ?? "") != "" { copy(st.url ?? "") }
+                }
+                Text { text: "Копировать ссылку"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+              }
+            }
+          }
+        }
+
+        Box {
+          fill: width
+          radius: 14
+          padding: [14, 14]
+          border: 1
+          borderColor: alpha(ash, 0.12)
+          background: alpha(panel, 0.72)
+          Column {
+            gap: 8
+            SectionTitle { t: "Мои вкусы" }
+            Text { text: "Жанры: ${len(genreList) > 0 ? join(genreList, ", ") : "не выбраны"}"; style: small; color: bone; maxLines: 3 }
+            Text { text: "Исполнители: ${len(artistList) > 0 ? join(artistList, ", ") : "не выбраны"}"; style: small; color: bone; maxLines: 3 }
+            Text { text: "Импорт из браузера: вставь ссылку на страницу с песнями во вкладке «Поиск» (например muzofond.fm/collections/...) и выбери трек в списке."; style: small; color: ash; maxLines: 4 }
+          }
+        }
+
+        Spacer { height: screenInset }
+        } else if profileSection == "playlists" {
+        // Создание плейлиста
+        Box {
+          fill: width
+          radius: 14
+          padding: [14, 14]
+          border: 1
+          borderColor: alpha(gold, 0.18)
+          background: alpha(panel, 0.85)
+          Column {
+            gap: 10
+            SectionTitle { t: "Мои плейлисты" }
+            Text { text: "Добавляй треки кнопкой «+» в поиске или истории. Плейлисты сохраняются и играются офлайн, если трек в кэше."; style: small; color: ash; maxLines: 3 }
+            Row {
+              gap: 8
+              align: center
+              Input {
+                weight: 1
+                text: newPlaylistName
+                placeholder: "Название нового плейлиста"
+                onChange: newPlaylistName = value
+              }
+              Box {
+                width: 96
+                height: 44
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.45)
+                background: alpha(blood, 0.5)
+                onTap: {
+                  haptic("light")
+                  let n = trim(newPlaylistName ?? "")
+                  if n != "" {
+                    let b64 = replace(replace(toBase64(n), "+", "-"), "/", "_")
+                    run("/root/.local/bin/nocturne pl_create " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                    newPlaylistName = ""
+                  }
+                }
+                Text { text: "Создать"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+              }
+            }
+          }
+        }
+
+        if len(playlists ?? []) == 0 {
+          Box {
+            fill: width
+            padding: [18, 14]
+            radius: 14
+            border: 1
+            borderColor: alpha(gold, 0.12)
+            background: alpha(panel, 0.7)
+            Column {
+              gap: 6
+              align: center
+              Text { text: "☾"; fontSize: 26; color: gold; align: center; fill: width }
+              Text { text: "Плейлистов пока нет"; style: body; color: bone; align: center; fill: width }
+              Text { text: "Введи название выше и нажми «Создать»."; style: small; color: ash; align: center; fill: width; maxLines: 2 }
+            }
+          }
+        } else {
+          SectionTitle { t: "Выбрать плейлист" }
+          Flow {
+            fill: width
+            gap: 8
+            for p in (playlists ?? []) {
+              let active = (p.id ?? "") == activePlaylistId
+              Box {
+                height: 40
+                padding: [8, 12]
+                radius: 12
+                align: center
+                border: 1
+                borderColor: active ? alpha(gold, 0.55) : alpha(ash, 0.2)
+                background: active ? alpha(blood, 0.28) : alpha(panel2, 0.8)
+                onTap: { haptic("light"); selectedPlaylist = p.id ?? "" }
+                Text { text: (p.name ?? "Плейлист") + " · " + "${len(p.items ?? [])}"; style: small; color: active ? gold : bone; maxLines: 1 }
+              }
+            }
+          }
+
+          if activePlaylist != null {
+            Box {
+              fill: width
+              radius: 14
+              padding: [14, 14]
+              border: 1
+              borderColor: alpha(gold, 0.24)
+              background: linear(0, 0, 1, 1, [glow, panel, ink])
+              Column {
+                gap: 10
+                Row {
+                  align: center
+                  gap: 8
+                  Text { text: "♱"; fontSize: 20; color: gold }
+                  Text { text: activePlaylistName; style: body; color: bone; maxLines: 1 }
+                  Spacer { weight: 1 }
+                  Text { text: "${len(activePlaylistItems)} трек."; style: label; color: ash; maxLines: 1 }
+                }
+                Row {
+                  gap: 8
+                  Box {
+                    weight: 1
+                    height: 38
+                    radius: 10
+                    align: center
+                    border: 1
+                    borderColor: alpha(gold, 0.4)
+                    background: alpha(blood, 0.45)
+                    onTap: {
+                      haptic("light")
+                      if len(activePlaylistItems) > 0 {
+                        let q = {items: activePlaylistItems, index: 0}
+                        let b64 = replace(replace(toBase64(toJson(q)), "+", "-"), "/", "_")
+                        run("/root/.local/bin/nocturne playqueue " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                        tab = "player"
+                      }
+                    }
+                    Text { text: "▶ Играть всё"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+                  }
+                  Box {
+                    width: 44
+                    height: 38
+                    radius: 10
+                    align: center
+                    border: 1
+                    borderColor: alpha(ash, 0.2)
+                    background: alpha(panel2, 0.6)
+                    onTap: {
+                      haptic("light")
+                      let n = trim(newPlaylistName ?? "")
+                      if n != "" {
+                        let d = {id: activePlaylistId, name: n}
+                        let b64 = replace(replace(toBase64(toJson(d)), "+", "-"), "/", "_")
+                        run("/root/.local/bin/nocturne pl_rename " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                        newPlaylistName = ""
+                      }
+                    }
+                    Text { text: "✎"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+                  }
+                  Box {
+                    width: 44
+                    height: 38
+                    radius: 10
+                    align: center
+                    border: 1
+                    borderColor: alpha(danger, 0.3)
+                    background: alpha(danger, 0.1)
+                    onTap: {
+                      haptic("medium")
+                      let b64 = replace(replace(toBase64(activePlaylistId), "+", "-"), "/", "_")
+                      run("/root/.local/bin/nocturne pl_delete " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                      selectedPlaylist = ""
+                    }
+                    Text { text: "✕"; style: small; color: danger; align: center; fill: width; maxLines: 1 }
+                  }
+                }
+                Input {
+                  text: newPlaylistName
+                  placeholder: "Новое название для переименования"
+                  onChange: newPlaylistName = value
+                }
+              }
+            }
+
+            if len(activePlaylistItems) == 0 {
+              Box {
+                fill: width
+                padding: [16, 14]
+                radius: 12
+                border: 1
+                borderColor: alpha(ash, 0.12)
+                background: alpha(panel, 0.6)
+                Text { text: "В плейлисте пока пусто. Добавь треки кнопкой «+» во вкладке «Поиск»."; style: small; color: ash; maxLines: 2 }
+              }
+            } else {
+              SectionTitle { t: "Треки плейлиста" }
+              for t, i in activePlaylistItems {
+                let cur = (st.id ?? "") != "" && (st.id ?? "") == (t.id ?? "") && !stopped
+                Box {
+                  fill: width
+                  radius: 12
+                  padding: [10, 10]
+                  border: 1
+                  borderColor: cur ? alpha(gold, 0.5) : alpha(ash, 0.12)
+                  background: cur ? alpha(blood, 0.2) : alpha(panel, 0.72)
+                  onTap: {
+                    haptic("light")
+                    let q = {items: activePlaylistItems, index: i}
+                    let b64 = replace(replace(toBase64(toJson(q)), "+", "-"), "/", "_")
+                    run("/root/.local/bin/nocturne playqueue " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                    tab = "player"
+                  }
+                  Row {
+                    gap: 8
+                    align: center
+                    Box {
+                      width: 30
+                      height: 30
+                      radius: 8
+                      align: center
+                      border: 1
+                      borderColor: alpha(gold, cur ? 0.45 : 0.18)
+                      background: alpha(cur ? blood : gold, cur ? 0.28 : 0.08)
+                      Text { text: "${i + 1}"; style: small; color: cur ? gold : ash; align: center; fill: width; maxLines: 1 }
+                    }
+                    Column {
+                      weight: 1
+                      gap: 2
+                      Text { text: t.title ?? "Без названия"; style: body; color: cur ? gold : bone; maxLines: 1 }
+                      Text { text: t.artist ?? "Неизвестный исполнитель"; style: small; color: ash; maxLines: 1 }
+                    }
+                    Box {
+                      width: 32
+                      height: 32
+                      radius: 8
+                      align: center
+                      border: 1
+                      borderColor: alpha(danger, 0.25)
+                      background: alpha(danger, 0.08)
+                      onTap: {
+                        haptic("light")
+                        let d = {playlist: activePlaylistId, index: i}
+                        let b64 = replace(replace(toBase64(toJson(d)), "+", "-"), "/", "_")
+                        run("/root/.local/bin/nocturne pl_remove " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                      }
+                      Text { text: "✕"; style: small; color: danger; align: center; fill: width; maxLines: 1 }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        Spacer { height: screenInset }
+        } else if profileSection == "analysis" {
+          // Анализ прослушивания
+          Box {
+            fill: width
+            radius: 16
+            padding: [16, 16]
+            border: 1
+            borderColor: alpha(gold, 0.22)
+            background: linear(0, 0, 1, 1, [glow, panel, ink])
+            Column {
+              gap: 12
+              SectionTitle { t: "Анализ прослушивания" }
+              Text { text: "Статистика считается по истории треков, которые ты включал."; style: small; color: ash; maxLines: 2 }
+              Row {
+                gap: 8
+                Box {
+                  weight: 1
+                  radius: 12
+                  padding: [10, 10]
+                  border: 1
+                  borderColor: alpha(ash, 0.14)
+                  background: alpha(panel2, 0.65)
+                  Column { gap: 2; Text { text: "Треков"; style: label; color: ash; maxLines: 1 }; Text { text: "${num(analysis.total, 0)}"; style: title; color: gold; maxLines: 1 } }
+                }
+                Box {
+                  weight: 1
+                  radius: 12
+                  padding: [10, 10]
+                  border: 1
+                  borderColor: alpha(ash, 0.14)
+                  background: alpha(panel2, 0.65)
+                  Column { gap: 2; Text { text: "Минут"; style: label; color: ash; maxLines: 1 }; Text { text: "${floor(num(analysis.totalSeconds, 0) / 60)}"; style: title; color: gold; maxLines: 1 } }
+                }
+                Box {
+                  weight: 1
+                  radius: 12
+                  padding: [10, 10]
+                  border: 1
+                  borderColor: alpha(ash, 0.14)
+                  background: alpha(panel2, 0.65)
+                  Column { gap: 2; Text { text: "Артистов"; style: label; color: ash; maxLines: 1 }; Text { text: "${num(analysis.uniqueArtists, 0)}"; style: title; color: gold; maxLines: 1 } }
+                }
+              }
+              Row {
+                gap: 8
+                Box {
+                  weight: 1
+                  radius: 12
+                  padding: [10, 10]
+                  border: 1
+                  borderColor: alpha(ash, 0.14)
+                  background: alpha(panel2, 0.65)
+                  Column { gap: 2; Text { text: "За сегодня"; style: label; color: ash; maxLines: 1 }; Text { text: "${num(analysis.today, 0)}"; style: body; color: bone; maxLines: 1 } }
+                }
+                Box {
+                  weight: 1
+                  radius: 12
+                  padding: [10, 10]
+                  border: 1
+                  borderColor: alpha(ash, 0.14)
+                  background: alpha(panel2, 0.65)
+                  Column { gap: 2; Text { text: "За неделю"; style: label; color: ash; maxLines: 1 }; Text { text: "${num(analysis.week, 0)}"; style: body; color: bone; maxLines: 1 } }
+                }
+                Box {
+                  weight: 1
+                  radius: 12
+                  padding: [10, 10]
+                  border: 1
+                  borderColor: alpha(ash, 0.14)
+                  background: alpha(panel2, 0.65)
+                  Column { gap: 2; Text { text: "Офлайн"; style: label; color: ash; maxLines: 1 }; Text { text: "${num(analysis.cached, 0)}"; style: body; color: bone; maxLines: 1 } }
+                }
+              }
+            }
+          }
+
+          Box {
+            fill: width
+            radius: 14
+            padding: [14, 14]
+            border: 1
+            borderColor: alpha(gold, 0.14)
+            background: alpha(panel, 0.82)
+            Column {
+              gap: 10
+              SectionTitle { t: "Любимые артисты" }
+              if len(analysis.topArtists ?? []) == 0 {
+                Text { text: "Прослушай несколько треков — здесь появится статистика по артистам."; style: small; color: ash; maxLines: 2 }
+              } else {
+                for a, i in (analysis.topArtists ?? []) {
+                  Column {
+                    gap: 4
+                    Row {
+                      align: center
+                      Text { text: a.name ?? "Неизвестный"; style: small; color: bone; maxLines: 1 }
+                      Spacer { weight: 1 }
+                      Text { text: "${num(a.count, 0)} трек. · ${floor(num(a.seconds, 0) / 60)} мин"; style: label; color: ash; maxLines: 1 }
+                    }
+                    Progress {
+                      value: num(a.count, 0) * 100 / max(1, num((analysis.topArtists ?? [])[0].count, 1))
+                      max: 100
+                      color: gold
+                      track: alpha(ash, 0.16)
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          if len(analysis.topSources ?? []) > 0 {
+            Box {
+              fill: width
+              radius: 14
+              padding: [14, 14]
+              border: 1
+              borderColor: alpha(ash, 0.14)
+              background: alpha(panel, 0.72)
+              Column {
+                gap: 8
+                SectionTitle { t: "Источники" }
+                for s0 in (analysis.topSources ?? []) {
+                  Row {
+                    Text { text: s0.name ?? "другое"; style: small; color: ash; maxLines: 1 }
+                    Spacer { weight: 1 }
+                    Text { text: "${num(s0.count, 0)}"; style: small; color: gold; maxLines: 1 }
+                  }
+                }
+              }
+            }
+          }
+
+          Box {
+            fill: width
+            radius: 14
+            padding: [14, 14]
+            border: 1
+            borderColor: alpha(gold, 0.16)
+            background: alpha(panel, 0.8)
+            Column {
+              gap: 10
+              SectionTitle { t: "Умные подборки" }
+              Text { text: "На основе истории и твоих вкусов Nocturne соберёт плейлисты: микс по артистам и то, что ты ещё не слушал."; style: small; color: ash; maxLines: 3 }
+              Row {
+                gap: 8
+                Box {
+                  weight: 1
+                  height: 42
+                  radius: 10
+                  align: center
+                  border: 1
+                  borderColor: alpha(gold, 0.35)
+                  background: alpha(blood, 0.4)
+                  onTap: { haptic("light"); run("/root/.local/bin/nocturne smartmix >/tmp/omusic-out.txt 2>&1"); selectedPlaylist = "smart_mix"; profileSection = "playlists" }
+                  Text { text: "Микс по артистам"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+                }
+                Box {
+                  weight: 1
+                  height: 42
+                  radius: 10
+                  align: center
+                  border: 1
+                  borderColor: alpha(gold, 0.35)
+                  background: alpha(blood, 0.4)
+                  onTap: { haptic("light"); run("/root/.local/bin/nocturne smartsuggest " + favGenresB64 + " >/tmp/omusic-out.txt 2>&1"); selectedPlaylist = "smart_suggest"; profileSection = "playlists" }
+                  Text { text: "Вам может понравиться"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+                }
+              }
+              Row {
+                gap: 8
+                Box {
+                  weight: 1
+                  height: 34
+                  radius: 10
+                  align: center
+                  border: 1
+                  borderColor: alpha(ash, 0.18)
+                  background: alpha(panel2, 0.5)
+                  onTap: { haptic("light"); run("/root/.local/bin/nocturne analyze >/tmp/omusic-out.txt 2>&1") }
+                  Text { text: "Обновить статистику"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+                }
+              }
+            }
+          }
+
+          Spacer { height: screenInset }
+        } else {
+          // Моя музыка — общая подборка из истории и плейлистов
+          Box {
+            fill: width
+            radius: 14
+            padding: [14, 14]
+            border: 1
+            borderColor: alpha(gold, 0.2)
+            background: linear(0, 0, 1, 1, [glow, panel, ink])
+            Column {
+              gap: 10
+              SectionTitle { t: "Моя музыка" }
+              Text { text: "Только треки, которые ты сам добавил в плейлисты. Просто прослушанное и авто-подборки здесь не попадают."; style: small; color: ash; maxLines: 2 }
+              Row {
+                gap: 8
+                Box {
+                  weight: 1
+                  height: 36
+                  radius: 10
+                  align: center
+                  border: 1
+                  borderColor: alpha(gold, 0.3)
+                  background: alpha(blood, 0.35)
+                  onTap: {
+                    haptic("light")
+                    if len(myLibrary) > 0 {
+                      let q = {items: myLibrary, index: 0}
+                      let b64 = replace(replace(toBase64(toJson(q)), "+", "-"), "/", "_")
+                      run("/root/.local/bin/nocturne playqueue " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                      tab = "player"
+                    }
+                  }
+                  Text { text: "Играть всё"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+                }
+                Box {
+                  weight: 1
+                  height: 36
+                  radius: 10
+                  align: center
+                  border: 1
+                  borderColor: alpha(ash, 0.18)
+                  background: alpha(panel2, 0.6)
+                  onTap: { haptic("light"); run("/root/.local/bin/nocturne analyze >/tmp/omusic-out.txt 2>&1") }
+                  Text { text: "Обновить"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+                }
+              }
+              Text { text: "${len(myLibrary)} трек."; style: label; color: gold; maxLines: 1 }
+            }
+          }
+
+          if len(myLibrary) == 0 {
+            Box {
+              fill: width
+              padding: [18, 16]
+              radius: 14
+              border: 1
+              borderColor: alpha(ash, 0.12)
+              background: alpha(panel, 0.72)
+              Column {
+                gap: 6
+                Text { text: "Здесь пока пусто"; style: body; color: bone; maxLines: 1 }
+                Text { text: "Добавь треки в любой плейлист через «+» — они появятся в «Моей музыке»."; style: small; color: ash; maxLines: 3 }
+              }
+            }
+          } else {
+            for t, i in myLibrary {
+              Box {
+                fill: width
+                radius: 12
+                padding: [10, 10]
+                border: 1
+                borderColor: (st.id ?? "") != "" && (st.id ?? "") == (t.id ?? "") && !stopped ? alpha(gold, 0.5) : alpha(ash, 0.12)
+                background: alpha(panel, 0.72)
+                onTap: {
+                  haptic("light")
+                  let q = {items: myLibrary, index: i}
+                  let b64 = replace(replace(toBase64(toJson(q)), "+", "-"), "/", "_")
+                  run("/root/.local/bin/nocturne playqueue " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                  tab = "player"
+                }
+                Row {
+                  gap: 10
+                  align: center
+                  Box {
+                    width: 38
+                    height: 38
+                    radius: 8
+                    align: center
+                    border: 1
+                    borderColor: alpha(gold, 0.18)
+                    background: alpha(gold, 0.08)
+                    Text { text: "${i + 1}"; style: small; color: ash; align: center; fill: width; maxLines: 1 }
+                  }
+                  Column {
+                    weight: 1
+                    gap: 2
+                    Text { text: t.title ?? "Без названия"; style: body; color: bone; maxLines: 1 }
+                    Text { text: (t.artist ?? "Неизвестный исполнитель") + ((t.cached ?? false) ? "  ·  офлайн" : ""); style: small; color: ash; maxLines: 1 }
+                  }
+                  Box {
+                    width: 30
+                    height: 30
+                    radius: 8
+                    align: center
+                    border: 1
+                    borderColor: alpha(gold, 0.2)
+                    background: alpha(panel2, 0.6)
+                    onTap: {
+                      haptic("light")
+                      if activePlaylistId != "" {
+                        let payload = {playlist: activePlaylistId, item: t}
+                        let b64 = replace(replace(toBase64(toJson(payload)), "+", "-"), "/", "_")
+                        run("/root/.local/bin/nocturne pl_add " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                      } else {
+                        tab = "profile"; profileSection = "playlists"
+                      }
+                    }
+                    Text { text: "+"; style: small; color: gold; align: center; fill: width; maxLines: 1 }
+                  }
+                }
+              }
+            }
+          }
+
+          Spacer { height: screenInset }
+        }
+      } else {
+        // Плеер
+        Box {
+          fill: width
+          radius: 18
+          padding: [16, 16]
+          border: 1
+          borderColor: alpha(gold, 0.22)
+          background: linear(0, 0, 1, 1, [glow, panel, ink])
+          Column {
+            gap: 14
+            Row {
+              align: center
+              gap: 8
+              Text { text: "Сейчас играет"; style: small; color: ash; maxLines: 1 }
+              Spacer { weight: 1 }
+              if hasQueue {
+                Text { text: "${queueIndex + 1}/${queueLen}"; style: small; color: gold; maxLines: 1 }
+              }
+            }
+
+            Row {
+              gap: 14
+              align: center
+              Box {
+                width: 112
+                height: 112
+                radius: 18
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.28)
+                background: radial(0.35, 0.3, 0.9, [glow, panel2, ink])
+                Column {
+                  align: center
+                  gap: 4
+                  Text { text: stopped ? "☾" : profileRune; fontSize: 34; color: gold; align: center; fill: width }
+                  Text { text: playing ? "звучит" : (paused ? "пауза" : "тишина"); style: label; color: ash; align: center; fill: width; maxLines: 1 }
+                }
+              }
+              Column {
+                weight: 1
+                gap: 6
+                Text { text: stopped ? "Трек не выбран" : (st.title ?? "Неизвестный трек"); style: title; color: bone; maxLines: 3 }
+                Text { text: stopped ? "Открой вкладку «Поиск» и нажми на трек." : (st.artist ?? "Неизвестный исполнитель"); style: small; color: ash; maxLines: 2 }
+                if hasQueue {
+                  Text { text: "Очередь готова • ${queueLen} трек(ов)"; style: small; color: alpha(gold, 0.85); maxLines: 1 }
+                } else {
+                  Text { text: "Отдельный плеер внутри приложения"; style: small; color: alpha(gold, 0.85); maxLines: 2 }
+                }
+              }
+            }
+
+            Column {
+              gap: 6
+              if !stopped && dur > 0 {
+                Slider {
+                  value: progress
+                  min: 0
+                  max: 100
+                  step: 1
+                  color: gold
+                  track: alpha(ash, 0.18)
+                  onChange: {
+                    haptic("light")
+                    let sec = num(value, 0) * dur / 100
+                    run("/root/.local/bin/nocturne seekabs " + floor(sec) + " >/tmp/omusic-out.txt 2>&1")
+                  }
+                }
+              } else {
+                Progress { value: progress; max: 100; color: gold; track: alpha(ash, 0.18) }
+              }
+              Row {
+                align: center
+                Text { text: dur > 0 ? "${floor(pos / 60)}:${pad(pos % 60, 2, "0")}" : "--:--"; style: label; color: ash; maxLines: 1 }
+                Spacer { weight: 1 }
+                Text { text: dur > 0 ? "${floor(dur / 60)}:${pad(dur % 60, 2, "0")}" : "--:--"; style: label; color: ash; maxLines: 1 }
+              }
+              Row {
+                gap: 8
+                Box {
+                  weight: 1
+                  height: 34
+                  radius: 10
+                  align: center
+                  border: 1
+                  borderColor: alpha(ash, 0.2)
+                  background: alpha(panel2, 0.75)
+                  onTap: { haptic("light"); run("/root/.local/bin/nocturne seek -15 >/tmp/omusic-out.txt 2>&1") }
+                  Text { text: "-15с"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+                }
+                Box {
+                  weight: 1
+                  height: 34
+                  radius: 10
+                  align: center
+                  border: 1
+                  borderColor: alpha(ash, 0.2)
+                  background: alpha(panel2, 0.75)
+                  onTap: { haptic("light"); run("/root/.local/bin/nocturne seek 15 >/tmp/omusic-out.txt 2>&1") }
+                  Text { text: "+15с"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+                }
+                Box {
+                  weight: 1
+                  height: 34
+                  radius: 10
+                  align: center
+                  border: 1
+                  borderColor: alpha(gold, 0.2)
+                  background: alpha(gold, 0.06)
+                  onTap: { haptic("light"); run("/root/.local/bin/nocturne seekabs 0 >/tmp/omusic-out.txt 2>&1") }
+                  Text { text: "В начало"; style: small; color: gold; align: center; fill: width; maxLines: 1 }
+                }
+              }
+            }
+
+            Row {
+              gap: 10
+              align: center
+              Box {
+                weight: 1
+                height: 48
+                radius: 12
+                align: center
+                border: 1
+                borderColor: alpha(ash, 0.22)
+                background: alpha(panel2, 0.8)
+                onTap: { haptic("light"); run("/root/.local/bin/nocturne prev >/tmp/omusic-out.txt 2>&1") }
+                Text { text: "Назад"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+              }
+              Box {
+                weight: 1.2
+                height: 52
+                radius: 14
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.45)
+                background: alpha(blood, 0.45)
+                onTap: {
+                  haptic("medium")
+                  if stopped && len(results ?? []) > 0 {
+                    let q = {items: results ?? [], index: 0}
+                    let b64 = replace(replace(toBase64(toJson(q)), "+", "-"), "/", "_")
+                    run("/root/.local/bin/nocturne playqueue " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                  } else {
+                    run("/root/.local/bin/nocturne toggle >/tmp/omusic-out.txt 2>&1")
+                  }
+                }
+                Text { text: playing ? "Пауза" : "Играть"; style: body; color: gold; align: center; fill: width; maxLines: 1 }
+              }
+              Box {
+                weight: 1
+                height: 48
+                radius: 12
+                align: center
+                border: 1
+                borderColor: alpha(ash, 0.22)
+                background: alpha(panel2, 0.8)
+                onTap: { haptic("light"); run("/root/.local/bin/nocturne next >/tmp/omusic-out.txt 2>&1") }
+                Text { text: "Дальше"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+              }
+            }
+
+            Row {
+              gap: 10
+              Box {
+                weight: 1
+                height: 40
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(red, 0.28)
+                background: alpha(red, 0.08)
+                onTap: { haptic("light"); run("/root/.local/bin/nocturne stop >/tmp/omusic-out.txt 2>&1") }
+                Text { text: "Стоп"; style: small; color: danger; align: center; fill: width; maxLines: 1 }
+              }
+              Box {
+                weight: 1
+                height: 40
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.3)
+                background: alpha(blood, 0.3)
+                onTap: {
+                  haptic("light")
+                  if hasTrack {
+                    let cur = {id: st.id ?? "", title: st.title ?? "", artist: st.artist ?? "", url: st.url ?? "", dur: num(st.dur, 0), thumb: st.thumb ?? ""}
+                    if activePlaylistId != "" {
+                      let payload = {playlist: activePlaylistId, item: cur}
+                      let b64 = replace(replace(toBase64(toJson(payload)), "+", "-"), "/", "_")
+                      run("/root/.local/bin/nocturne pl_add " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                    } else {
+                      tab = "profile"; profileSection = "playlists"
+                    }
+                  }
+                }
+                Text { text: "+ Трек"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+              }
+              Box {
+                weight: 1
+                height: 40
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.22)
+                background: alpha(gold, 0.06)
+                onTap: { haptic("light"); tab = "search" }
+                Text { text: "К поиску"; style: small; color: gold; align: center; fill: width; maxLines: 1 }
+              }
+            }
+          }
+        }
+
+        // Сохранённые ссылки на музыку
+        SectionTitle { t: "Ссылки на музыку" }
+        Box {
+          fill: width
+          radius: 14
+          padding: [14, 14]
+          border: 1
+          borderColor: alpha(gold, 0.22)
+          background: alpha(panel, 0.86)
+          Column {
+            gap: 8
+            Text { text: "Сохрани ссылку и подпись — потом переключайся между ними. До 15 ссылок."; style: small; color: ash; maxLines: 2 }
+            Row {
+              gap: 8
+              align: center
+              Text { text: "Подпись"; style: label; color: gold; maxLines: 1 }
+              Input { text: sourceLabel; placeholder: "напр. Мой фонк-микс"; onChange: sourceLabel = value; weight: 1 }
+            }
+            Row {
+              gap: 8
+              align: center
+              Text { text: "Ссылка"; style: label; color: gold; maxLines: 1 }
+              Input { text: sourceUrl; placeholder: "https://..."; onChange: sourceUrl = value; weight: 1 }
+            }
+            Row {
+              gap: 8
+              align: center
+              Box {
+                weight: 1
+                height: 38
+                radius: 10
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.35)
+                background: alpha(blood, 0.4)
+                onTap: {
+                  haptic("light")
+                  let u = trim(sourceUrl ?? "")
+                  if !sourcesFull && (startsWith(u, "http://") || startsWith(u, "https://")) {
+                    let payload = {url: u, label: trim(sourceLabel ?? "")}
+                    let b64 = replace(replace(toBase64(toJson(payload)), "+", "-"), "/", "_")
+                    run("/root/.local/bin/nocturne src_add " + b64 + " >/tmp/omusic-out.txt 2>&1")
+                    sourceUrl = ""
+                    sourceLabel = ""
+                  }
+                }
+                Text { text: sourcesFull ? "Лимит 15" : "Добавить ссылку"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+              }
+              Text { text: "${len(sourcesList)} / 15"; style: label; color: ash; maxLines: 1 }
+            }
+            if trim(srcmsg ?? "") != "" {
+              Text { text: trim(srcmsg); style: small; color: gold; maxLines: 2 }
+            }
+          }
+        }
+
+        if len(sourcesList) == 0 {
+          Box {
+            fill: width
+            padding: [14, 14]
+            radius: 12
+            border: 1
+            borderColor: alpha(ash, 0.12)
+            background: alpha(panel, 0.7)
+            Text { text: "Сохранённых ссылок пока нет. Добавь одну — она появится здесь с подписью."; style: small; color: ash; maxLines: 2 }
+          }
+        } else {
+          for sc in sourcesList {
+            Box {
+              fill: width
+              radius: 12
+              padding: [12, 12]
+              border: 1
+              borderColor: alpha(gold, 0.18)
+              background: alpha(panel, 0.72)
+              Popup {
+                visible: previewId == (sc.id ?? "")
+                position: above
+                onDismiss: previewId = ""
+                width: 330
+                padding: [12, 12]
+                background: panel2
+                border: 1
+                borderColor: alpha(gold, 0.35)
+                radius: 12
+                Column {
+                  gap: 6
+                  Text { text: sc.label ?? "Ссылка"; style: body; color: gold; maxLines: 1 }
+                  Text { text: "${num(sc.count, 0)} трек. в этой ссылке"; style: small; color: ash; maxLines: 1 }
+                  for p in (sc.preview ?? []) {
+                    Text { text: (p.title ?? "") + ((p.artist ?? "") != "" ? " · " + (p.artist ?? "") : ""); style: small; color: bone; maxLines: 1 }
+                  }
+                  if num(sc.count, 0) > len(sc.preview ?? []) {
+                    Text { text: "…и ещё ${num(sc.count, 0) - len(sc.preview ?? [])}"; style: label; color: ash; maxLines: 1 }
+                  }
+                  Box {
+                    fill: width
+                    height: 34
+                    radius: 9
+                    align: center
+                    border: 1
+                    borderColor: alpha(gold, 0.35)
+                    background: alpha(blood, 0.4)
+                    onTap: {
+                      haptic("light")
+                      run("/root/.local/bin/nocturne src_load " + sh(sc.id ?? "") + " >/tmp/omusic-out.txt 2>&1")
+                      previewId = ""
+                      tab = "player"
+                    }
+                    Text { text: "Взять в плеер"; style: small; color: bone; align: center; maxLines: 1 }
+                  }
+                }
+              }
+              Column {
+                gap: 8
+                Row {
+                  align: center
+                  Text { text: sc.label ?? "Ссылка"; style: body; color: bone; maxLines: 1 }
+                  Spacer { weight: 1 }
+                  Text { text: "${num(sc.count, 0)} трек."; style: label; color: gold; maxLines: 1 }
+                }
+                Text { text: sc.url ?? ""; style: small; color: ash; maxLines: 1 }
+                Row {
+                  gap: 8
+                  Box {
+                    weight: 1
+                    height: 34
+                    radius: 9
+                    align: center
+                    border: 1
+                    borderColor: alpha(gold, 0.3)
+                    background: alpha(blood, 0.35)
+                    onTap: { haptic("light"); run("/root/.local/bin/nocturne src_load " + sh(sc.id ?? "") + " >/tmp/omusic-out.txt 2>&1"); tab = "player" }
+                    Text { text: "Играть"; style: small; color: bone; align: center; fill: width; maxLines: 1 }
+                  }
+                  Box {
+                    weight: 1
+                    height: 34
+                    radius: 9
+                    align: center
+                    border: 1
+                    borderColor: alpha(ash, 0.2)
+                    background: alpha(panel2, 0.6)
+                    onTap: { haptic("light"); previewId = (previewId == (sc.id ?? "")) ? "" : (sc.id ?? "") }
+                    Text { text: "Песни"; style: small; color: gold; align: center; fill: width; maxLines: 1 }
+                  }
+                  Box {
+                    weight: 1
+                    height: 34
+                    radius: 9
+                    align: center
+                    border: 1
+                    borderColor: alpha(ash, 0.2)
+                    background: alpha(panel2, 0.6)
+                    onTap: { haptic("light"); run("/root/.local/bin/nocturne src_refresh " + sh(sc.id ?? "") + " >/tmp/omusic-out.txt 2>&1") }
+                    Text { text: "Обновить"; style: small; color: ash; align: center; fill: width; maxLines: 1 }
+                  }
+                  Box {
+                    width: 34
+                    height: 34
+                    radius: 9
+                    align: center
+                    border: 1
+                    borderColor: alpha(red, 0.25)
+                    background: alpha(red, 0.08)
+                    onTap: { haptic("light"); run("/root/.local/bin/nocturne src_del " + sh(sc.id ?? "") + " >/tmp/omusic-out.txt 2>&1"); if previewId == (sc.id ?? "") { previewId = "" } }
+                    Text { text: "✕"; style: small; color: danger; align: center; fill: width; maxLines: 1 }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        SectionTitle { t: "Очередь / последние найденные" }
+        if len(results ?? []) > 0 {
+          Row {
+            gap: 8
+            align: center
+            Text { text: "Показано ${len(shownQueue)} из ${len(results ?? [])}"; style: label; color: ash; maxLines: 1 }
+            Spacer { weight: 1 }
+            if queueHasMore {
+              Box {
+                height: 28
+                radius: 8
+                padding: [4, 8]
+                align: center
+                border: 1
+                borderColor: alpha(gold, 0.25)
+                background: alpha(panel2, 0.6)
+                onTap: { haptic("light"); queueLimit = queueLimit + 50 }
+                Text { text: "Ещё 50 вниз"; style: label; color: gold; maxLines: 1 }
+              }
+            }
+            if queueLimit > 50 {
+              Box {
+                height: 28
+                radius: 8
+                padding: [4, 8]
+                align: center
+                border: 1
+                borderColor: alpha(ash, 0.18)
+                background: alpha(panel2, 0.5)
+                onTap: { haptic("light"); queueLimit = 50 }
+                Text { text: "Свернуть"; style: label; color: ash; maxLines: 1 }
+              }
+            }
+          }
+        }
+        if len(results ?? []) == 0 {
+          Box {
+            fill: width
+            padding: [16, 14]
+            radius: 14
+            border: 1
+            borderColor: alpha(ash, 0.12)
+            background: alpha(panel, 0.72)
+            Column {
+              gap: 6
+              Text { text: "Очередь пуста"; style: body; color: bone; maxLines: 1 }
+              Text { text: "Открой «Поиск», найди треки и тапни по нужному — он включится, а список станет очередью."; style: small; color: ash; maxLines: 3 }
+            }
+          }
+        }
+
+        for t, i in shownQueue {
+          TrackRow { t: t; i: i }
+        }
+
+        Spacer { height: 8 }
+        Text { text: "Плеер внутри приложения (mpv). Поиск: Deezer (обычно доступны превью 30с) + прямые ссылки. Если поиск пустой — нажми «Загрузить тестовые треки»."; style: small; color: ash; maxLines: 4 }
+        Spacer { height: screenInset }
+      }
+    }
+  }
+}

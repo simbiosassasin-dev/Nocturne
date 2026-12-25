@@ -1,0 +1,21 @@
+[project]
+name = "nocturne"
+version = "3.0.0"
+description = "Nocturne — музыка, поиск, очередь, статистика и синхронизация с ПК"
+
+[tool.flet]
+product = "Nocturne"
+org = "dev.nocturne"
+bundle_id = "dev.nocturne.app"
+company = "Nocturne"
+copyright = "Nocturne 3.0"
+
+[tool.flet.app]
+path = "."
+module = "main"
+
+[tool.flet.android.permission]
+"android.permission.INTERNET" = true
+"android.permission.ACCESS_NETWORK_STATE" = true
+"android.permission.WAKE_LOCK" = true
+"android.permission.FOREGROUND_SERVICE" = true
