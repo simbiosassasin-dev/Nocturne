@@ -1,9 +1,5 @@
 name: Build Nocturne APK
 
-# При каждом пуше в репозиторий облачно собирается свежий Nocturne.apk,
-# прикрепляется к релизу latest-apk и выкладывается как артефакт сборки.
-# Локально Android SDK / Flutter не нужны.
-
 on:
   push:
     paths:
@@ -23,6 +19,12 @@ jobs:
   android:
     runs-on: ubuntu-latest
     steps:
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker system prune -af || true
+          df -h
+
       - name: Checkout
         uses: actions/checkout@v4
 
