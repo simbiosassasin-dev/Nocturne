@@ -48,7 +48,7 @@ jobs:
           cp -r core phone/core
 
       - name: Build APK with flet build apk
-        run: flet build apk phone --output dist
+        run: flet build apk phone --output dist --yes
 
       - name: Prepare Nocturne.apk
         run: |
