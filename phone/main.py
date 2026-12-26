@@ -37,13 +37,14 @@ def main(page: ft.Page):
         page.bgcolor = "#121212"
         page.add(
             ft.SafeArea(
-                ft.Column(
+                content=ft.Column(
                     [
                         ft.Text("Ошибка запуска Nocturne:", color="red", size=18, weight=ft.FontWeight.BOLD),
                         ft.Text(err, color="white", size=12, selectable=True),
                     ],
                     scroll=ft.ScrollMode.AUTO,
-                )
+                ),
+                expand=True,
             )
         )
 

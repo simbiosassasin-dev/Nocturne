@@ -191,10 +191,20 @@ class FletAudioBackend(player.AudioBackend):
 
     def _handle_position(self, e):
         pos = getattr(e, "position", 0) or 0
-        self._pos_ms = int(pos)
+        if hasattr(pos, "in_milliseconds"):
+            pos = pos.in_milliseconds
+        try:
+            self._pos_ms = int(pos)
+        except Exception:
+            self._pos_ms = 0
         self._ui()
 
     def _handle_duration(self, e):
         dur = getattr(e, "duration", 0) or 0
-        self._dur_ms = int(dur)
+        if hasattr(dur, "in_milliseconds"):
+            dur = dur.in_milliseconds
+        try:
+            self._dur_ms = max(0, int(dur))
+        except Exception:
+            self._dur_ms = 0
         self._ui()
