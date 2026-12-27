@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Nocturne 3.0 — установка на телефон (Arch Linux под proot / Omalauncher).
+# Nocturne 2.15 — установка на телефон (Arch Linux под proot / Omalauncher).
 # Использует то же общее ядро core/, что и десктоп на ПК.
 set -eu
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 APP="/opt/nocturne"
 DATA="/root/.local/share/nocturne"
 
-echo "== Nocturne 3.0: установка на телефон =="
+echo "== Nocturne 2.15: установка на телефон =="
 
 if command -v pacman >/dev/null 2>&1; then
   echo "-> Проверяю mpv, yt-dlp, python..."

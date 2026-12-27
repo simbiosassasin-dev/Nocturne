@@ -285,13 +285,23 @@ class MainWindow(QMainWindow):
 
     def tick(self):
         prev = player.read_status()
-        was_playing = prev.get("state") == "playing"
+        prev_state = prev.get("state")
+        was_active = prev_state in ("playing", "paused")
         st = player.status()
         running = player.is_running()
         now = time.time()
         # Автопереход на следующий трек, когда текущий закончился сам.
-        # Не срабатывает после ручной остановки и во время запуска нового трека.
-        if was_playing and not running and not self._manual_stop and (now - self._play_started) > 2.5 and (now - self._auto_next_guard) > 1.5:
+        # Срабатывает, когда mpv завершился естественно (статус стал stopped,
+        # процесс не запущен), но пользователь не нажимал «Стоп».
+        ended_naturally = (
+            was_active
+            and st.get("state") == "stopped"
+            and not running
+            and not self._manual_stop
+            and (now - self._play_started) > 1.5
+            and (now - self._auto_next_guard) > 1.0
+        )
+        if ended_naturally:
             q = player.load_queue()
             items = q.get("items") or []
             idx = int(q.get("index", -1))
@@ -300,6 +310,7 @@ class MainWindow(QMainWindow):
                 self._play_started = now
                 player.playindex(idx + 1)
                 st = player.status()
+                running = player.is_running()
             elif items:
                 # Конец очереди: фиксируем остановленное состояние.
                 self._manual_stop = True

@@ -110,6 +110,8 @@ class MpvBackend(AudioBackend):
         dur = mpv_get("duration", None)
         paused = mpv_get("pause", None)
         title = mpv_get("media-title", None)
+        idle = mpv_get("idle-active", None)
+        eof = mpv_get("eof-reached", None)
         d = {}
         if isinstance(pos, (int, float)):
             d["pos"] = int(pos)
@@ -121,6 +123,14 @@ class MpvBackend(AudioBackend):
             d["paused"] = False
         if isinstance(title, str) and title:
             d["title"] = title
+        if idle is True or eof is True:
+            d["ended"] = True
+        # mpv может остаться живым после EOF, но IPC-сокет перестаёт отвечать
+        # (Connection refused) — это реальный EOF-кейс в живом плеере.
+        # Сам по себе "IPC мёртв" неоднозначен, поэтому отдаём отдельный сигнал;
+        # окончательное решение принимает status() с учётом позиции/времени трека.
+        if not any(k in d for k in ("pos", "dur", "paused", "title", "ended")) and self.running():
+            d["ipc_dead"] = True
         return d
 
     def toggle(self):
@@ -669,6 +679,34 @@ def status():
             st["state"] = "playing"
         if isinstance(polled.get("title"), str) and polled["title"] and not st.get("title"):
             st["title"] = polled["title"]
+        # Реальный EOF у mpv: процесс ещё жив, но IPC уже не отвечает /
+        # mpv ушёл в idle/eof. Помечаем как stopped, чтобы desktop.tick()
+        # переключил очередь так же, как на телефоне.
+        ended = bool(polled.get("ended"))
+        if polled.get("ipc_dead") and st.get("state") == "playing":
+            dur = int(st.get("dur") or 0)
+            pos = int(st.get("pos") or 0)
+            started = float(st.get("ts") or 0)
+            near_end = dur > 0 and pos >= max(0, dur - 3)
+            played_long_enough = dur > 0 and started > 0 and (time.time() - started) >= max(1, dur - 3)
+            if near_end or played_long_enough:
+                ended = True
+        if ended and st.get("state") in ("playing", "paused"):
+            st["state"] = "stopped"
+            st["pos"] = st.get("dur") or st.get("pos") or 0
+            try:
+                _BACKEND.stop()
+            except Exception:
+                pass
+            write_status(st)
+            # Автопереход на уровне плеера: реальный mpv может "зависнуть" в EOF,
+            # а desktop.tick() не должен быть единственной точкой переключения.
+            try:
+                if note_ended():
+                    return read_status()
+            except Exception:
+                pass
+            return st
     else:
         if st.get("state") in ("playing", "paused"):
             st["state"] = "stopped"

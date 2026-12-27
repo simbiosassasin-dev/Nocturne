@@ -1506,7 +1506,7 @@ class NocturneApp:
             self._btn("Очистить кэш", self._on_clear_cache, tone="danger",
                       height=36, expand=True, text_size=11),
         ], spacing=8), pad=14))
-        out.append(self._muted("Nocturne 3.0 · общее ядро core/ с ПК", size=11))
+        out.append(self._muted("Nocturne 2.15 · общее ядро core/ с ПК", size=11))
         return out
 
     def _theme_card(self, key):

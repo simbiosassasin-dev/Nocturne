@@ -1,5 +1,5 @@
 app "Nocturne" {
-  meta { owl: 29; description: "Nocturne — общий музыкальный интерфейс для ПК и телефона: поиск, плеер, история, плейлисты и синхронизация по Wi-Fi"; version: "3.0"; license: "MIT"; category: "media" }
+  meta { owl: 29; description: "Nocturne — общий музыкальный интерфейс для ПК и телефона: поиск, плеер, история, плейлисты и синхронизация по Wi-Fi"; version: "2.15"; license: "MIT"; category: "media" }
   title: "Nocturne"
   edge: true
   icon: """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">

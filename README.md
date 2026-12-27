@@ -1,4 +1,4 @@
-# Nocturne 1.0
+# Nocturne 2.15
 
 Одна общая кодовая база для ПК и телефона:
 
@@ -26,7 +26,7 @@ PYTHONPATH=. /var/home/simbios/.local/share/nocturne/mobile-venv/bin/flet run ph
 cd /var/home/simbios/nocturne
 git init
 git add .
-git commit -m "Nocturne 1.0"
+git commit -m "Nocturne 2.15"
 git remote add origin https://github.com/<твой-логин>/nocturne.git
 git push -u origin main
 ```

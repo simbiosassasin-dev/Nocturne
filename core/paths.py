@@ -3,7 +3,7 @@ import os
 
 APP_NAME = "Nocturne"
 APP_ID = "dev.nocturne"
-VERSION = "3.0"
+VERSION = "2.15"
 
 
 def home_dir():

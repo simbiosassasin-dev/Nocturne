@@ -1,6 +1,6 @@
 [project]
 name = "nocturne"
-version = "3.0.1"
+version = "2.15.0"
 description = "Nocturne — музыка, поиск, очередь, статистика и синхронизация с ПК"
 dependencies = [
     "flet==1.2.0",
